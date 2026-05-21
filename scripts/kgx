@@ -1,0 +1,369 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_ROOT="${PROJECT_ROOT:-$(pwd)}"
+KG_DIR="$PROJECT_ROOT/.kg-workflow"
+LOCK_DIR="$KG_DIR/update.lock"
+PENDING_FILE="$KG_DIR/update.pending"
+
+say() {
+  printf '%s\n' "$*"
+}
+
+die() {
+  say "ERROR: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: kgx <command> [args]
+
+Commands:
+  doctor                 Check graphify, gitnexus, node, and repo state
+  install claude         Install Claude commands, hooks, and kg-workflow skill
+  install codex          Append Codex AGENTS.md workflow instructions
+  init                   Build Graphify graph and GitNexus index
+  update                 Refresh indexes with a trailing debounce lock
+  verify-hooks           Check installed Claude hook wiring
+  status                 Show index freshness summary
+  impact <symbol>        Graphify explanation + GitNexus impact/context
+  detect-changes         Run GitNexus detect-changes for current diff
+EOF
+}
+
+ensure_project_root() {
+  cd "$PROJECT_ROOT"
+}
+
+with_node_env() {
+  if command -v node >/dev/null 2>&1; then
+    local major
+    major="$(node -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 0)"
+    if [ "${major:-0}" -ge 18 ]; then
+      return 0
+    fi
+  fi
+
+  if [ -s "$HOME/.nvm/nvm.sh" ]; then
+    # shellcheck disable=SC1090
+    . "$HOME/.nvm/nvm.sh"
+    if nvm ls 20 >/dev/null 2>&1; then
+      nvm use 20 >/dev/null
+    elif nvm ls --lts >/dev/null 2>&1; then
+      nvm use --lts >/dev/null
+    fi
+  fi
+}
+
+repo_label() {
+  if [ -f ".gitnexus/meta.json" ]; then
+    python3 - <<'PY' 2>/dev/null || basename "$PWD"
+import json
+from pathlib import Path
+meta = json.loads(Path(".gitnexus/meta.json").read_text())
+print(Path(meta.get("repoPath", ".")).name)
+PY
+  else
+    basename "$PWD"
+  fi
+}
+
+gitnexus_cmd() {
+  with_node_env
+  command -v gitnexus >/dev/null 2>&1 || die "gitnexus not found. Install with: npm install -g gitnexus"
+  gitnexus "$@"
+}
+
+graphify_cmd() {
+  command -v graphify >/dev/null 2>&1 || die "graphify not found. Install with: pip install graphifyy"
+  graphify "$@"
+}
+
+render_template() {
+  local src="$1"
+  local dst="$2"
+  python3 - "$src" "$dst" "$PLUGIN_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+src, dst, plugin_dir = map(Path, sys.argv[1:4])
+kgx = plugin_dir / "scripts" / "kgx"
+text = src.read_text()
+text = text.replace("{{PLUGIN_DIR}}", str(plugin_dir))
+text = text.replace("{{KGX}}", str(kgx))
+Path(dst).write_text(text)
+PY
+}
+
+append_codex_fragment() {
+  python3 - "$PLUGIN_DIR/templates/codex/AGENTS.fragment.md" "AGENTS.md" "$PLUGIN_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+template, target, plugin_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+kgx = plugin_dir / "scripts" / "kgx"
+fragment = template.read_text().replace("{{PLUGIN_DIR}}", str(plugin_dir)).replace("{{KGX}}", str(kgx))
+start = "<!-- kg-workflow:start -->"
+end = "<!-- kg-workflow:end -->"
+
+if not target.exists():
+    target.write_text(fragment)
+else:
+    current = target.read_text()
+    if start in current and end in current:
+        before, rest = current.split(start, 1)
+        _, after = rest.split(end, 1)
+        target.write_text(f"{before}{fragment}{after}")
+    elif "KG Workflow" not in current:
+        separator = "" if current.endswith("\n") else "\n"
+        target.write_text(f"{current}{separator}\n{fragment}")
+PY
+}
+
+doctor() {
+  ensure_project_root
+  say "KG Workflow doctor"
+  say "Project: $PROJECT_ROOT"
+
+  if command -v graphify >/dev/null 2>&1; then
+    say "Graphify: found ($(command -v graphify))"
+  else
+    say "Graphify: missing"
+  fi
+
+  with_node_env
+  if command -v node >/dev/null 2>&1; then
+    say "Node: $(node --version) ($(command -v node))"
+  else
+    say "Node: missing"
+  fi
+
+  if command -v gitnexus >/dev/null 2>&1; then
+    if gitnexus --version >/tmp/kgx-gitnexus-version.$$ 2>&1; then
+      say "GitNexus: $(cat /tmp/kgx-gitnexus-version.$$) ($(command -v gitnexus))"
+    else
+      say "GitNexus: found but not healthy"
+      sed -n '1,8p' /tmp/kgx-gitnexus-version.$$
+    fi
+    rm -f /tmp/kgx-gitnexus-version.$$
+  else
+    say "GitNexus: missing"
+  fi
+
+  [ -f "graphify-out/graph.json" ] && say "Graphify graph: present" || say "Graphify graph: missing"
+  [ -f ".gitnexus/meta.json" ] && say "GitNexus index: present (repo: $(repo_label))" || say "GitNexus index: missing"
+  if [ -f ".gitnexus/meta.json" ] && command -v gitnexus >/dev/null 2>&1; then
+    local repo
+    repo="$(repo_label)"
+    if gitnexus query "__kgx_healthcheck__" -r "$repo" >/tmp/kgx-gitnexus-health.$$ 2>&1; then
+      say "GitNexus query health: ok"
+    else
+      say "GitNexus query health: failed"
+      sed -n '1,6p' /tmp/kgx-gitnexus-health.$$
+      say "Suggested repair: gitnexus clean && gitnexus analyze --skills"
+    fi
+    rm -f /tmp/kgx-gitnexus-health.$$
+  fi
+  [ -f ".claude/settings.json" ] && say "Claude settings: .claude/settings.json" || true
+  [ -f ".claude/settings.local.json" ] && say "Claude settings: .claude/settings.local.json" || true
+}
+
+install_claude() {
+  ensure_project_root
+  mkdir -p .claude/commands .claude/hooks .claude/skills/kg-workflow
+  for template in "$PLUGIN_DIR/templates/claude/commands/"*.md; do
+    render_template "$template" ".claude/commands/$(basename "$template")"
+  done
+  for template in "$PLUGIN_DIR/templates/claude/hooks/"*.sh; do
+    render_template "$template" ".claude/hooks/$(basename "$template")"
+  done
+  cp "$PLUGIN_DIR/skills/kg-workflow/SKILL.md" .claude/skills/kg-workflow/SKILL.md
+  chmod +x .claude/hooks/kg-post-write.sh .claude/hooks/kg-session-start.sh
+
+  if [ ! -f ".claude/settings.json" ]; then
+    cp "$PLUGIN_DIR/templates/claude/settings.fragment.json" .claude/settings.json
+  else
+    say "Claude settings already exists: .claude/settings.json"
+    say "Merge templates/claude/settings.fragment.json if hooks are not installed yet."
+  fi
+
+  say "Installed Claude KG workflow templates."
+}
+
+install_codex() {
+  ensure_project_root
+  append_codex_fragment
+  say "Installed Codex KG workflow instructions."
+}
+
+init_indexes() {
+  ensure_project_root
+  mkdir -p graphify-out "$KG_DIR"
+  say "Building Graphify graph..."
+  graphify_cmd extract . --out .
+  say "Building GitNexus index..."
+  gitnexus_cmd analyze --skills
+  say "KG workflow initialized."
+}
+
+update_indexes() {
+  ensure_project_root
+  mkdir -p "$KG_DIR"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    say "KG update already running; queued trailing refresh."
+    return 0
+  fi
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+
+  local pass=1
+  while :; do
+    rm -f "$PENDING_FILE"
+    say "KG update pass $pass..."
+
+    if [ -f "graphify-out/graph.json" ]; then
+      say "Updating Graphify graph..."
+      graphify_cmd update . || say "Graphify update failed; run kgx init for a full rebuild."
+    fi
+
+    if [ -f ".gitnexus/meta.json" ]; then
+      say "Updating GitNexus index..."
+      gitnexus_cmd analyze --skills --skip-embeddings
+    else
+      say "GitNexus index missing; run kgx init."
+    fi
+
+    if [ ! -f "$PENDING_FILE" ]; then
+      break
+    fi
+    pass=$((pass + 1))
+    say "Detected writes during update; running trailing refresh."
+  done
+}
+
+verify_hooks() {
+  ensure_project_root
+  local failed=0
+
+  say "Checking Claude KG workflow hooks..."
+  for file in .claude/hooks/kg-post-write.sh .claude/hooks/kg-session-start.sh; do
+    if [ -x "$file" ]; then
+      say "ok: $file is executable"
+    else
+      say "missing or not executable: $file"
+      failed=1
+    fi
+    if [ -f "$file" ] && grep -q "{{KGX}}\|{{PLUGIN_DIR}}" "$file"; then
+      say "not rendered: $file"
+      failed=1
+    fi
+  done
+
+  for file in .claude/commands/kg-setup.md .claude/commands/kg-impact.md .claude/commands/kg-refactor.md; do
+    if [ -f "$file" ] && ! grep -q "{{KGX}}\|{{PLUGIN_DIR}}" "$file"; then
+      say "ok: $file is rendered"
+    else
+      say "missing or not rendered: $file"
+      failed=1
+    fi
+  done
+
+  if [ -f ".claude/settings.json" ] && grep -q "kg-post-write.sh" .claude/settings.json && grep -q "kg-session-start.sh" .claude/settings.json; then
+    say "ok: .claude/settings.json references KG hooks"
+  else
+    say "missing hook references in .claude/settings.json"
+    failed=1
+  fi
+
+  if KG_WORKFLOW_DRY_RUN=1 bash .claude/hooks/kg-post-write.sh >/tmp/kgx-post-hook.$$ 2>&1; then
+    say "ok: post-write hook smoke test"
+  else
+    say "post-write hook smoke test failed"
+    sed -n '1,8p' /tmp/kgx-post-hook.$$
+    failed=1
+  fi
+  rm -f /tmp/kgx-post-hook.$$
+
+  if bash .claude/hooks/kg-session-start.sh >/tmp/kgx-session-hook.$$ 2>&1; then
+    say "ok: session-start hook smoke test"
+  else
+    say "session-start hook smoke test failed"
+    sed -n '1,8p' /tmp/kgx-session-hook.$$
+    failed=1
+  fi
+  rm -f /tmp/kgx-session-hook.$$
+
+  [ "$failed" -eq 0 ] || exit 1
+}
+
+status() {
+  ensure_project_root
+  [ -f "graphify-out/GRAPH_REPORT.md" ] && sed -n '1,22p' graphify-out/GRAPH_REPORT.md || say "Graphify report missing."
+  if [ -f ".gitnexus/meta.json" ]; then
+    python3 - <<'PY'
+import json
+from pathlib import Path
+meta = json.loads(Path(".gitnexus/meta.json").read_text())
+stats = meta.get("stats", {})
+print(f"GitNexus: {stats.get('files', 0)} files, {stats.get('nodes', 0)} nodes, {stats.get('edges', 0)} edges, indexedAt={meta.get('indexedAt')}")
+PY
+  else
+    say "GitNexus index missing."
+  fi
+}
+
+impact() {
+  ensure_project_root
+  local target="${1:-}"
+  [ -n "$target" ] || die "impact requires a symbol name"
+  local repo
+  repo="$(repo_label)"
+
+  say "Graphify context:"
+  if [ -f "graphify-out/graph.json" ]; then
+    graphify_cmd explain "$target" --graph graphify-out/graph.json || true
+  else
+    say "No graphify-out/graph.json found."
+  fi
+
+  say ""
+  say "GitNexus impact:"
+  gitnexus_cmd impact "$target" -r "$repo" || true
+
+  say ""
+  say "GitNexus context:"
+  gitnexus_cmd context "$target" -r "$repo" || true
+}
+
+detect_changes() {
+  ensure_project_root
+  local repo
+  repo="$(repo_label)"
+  gitnexus_cmd detect-changes -r "$repo"
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    doctor) doctor ;;
+    install)
+      case "${1:-}" in
+        claude) install_claude ;;
+        codex) install_codex ;;
+        *) die "install target must be claude or codex" ;;
+      esac
+      ;;
+    init) init_indexes ;;
+    update) update_indexes ;;
+    verify-hooks|verify_hooks) verify_hooks ;;
+    status) status ;;
+    impact) impact "${1:-}" ;;
+    detect-changes|detect_changes) detect_changes ;;
+    -h|--help|help|"") usage ;;
+    *) die "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"

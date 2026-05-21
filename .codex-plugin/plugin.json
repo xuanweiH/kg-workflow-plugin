@@ -1,0 +1,34 @@
+{
+  "name": "kg-workflow-plugin",
+  "version": "0.1.0",
+  "description": "Project-local knowledge graph workflow toolkit for Graphify and GitNexus.",
+  "author": {
+    "name": "Evan"
+  },
+  "license": "MIT",
+  "keywords": [
+    "knowledge-graph",
+    "graphify",
+    "gitnexus",
+    "code-intelligence"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "KG Workflow",
+    "shortDescription": "Graphify + GitNexus project intelligence workflow.",
+    "longDescription": "Installs a reusable project workflow for architecture discovery, impact analysis, safe refactors, index freshness checks, and pre-commit change detection using Graphify and GitNexus.",
+    "developerName": "Evan",
+    "category": "Productivity",
+    "capabilities": [
+      "Code Intelligence",
+      "Project Automation",
+      "Impact Analysis"
+    ],
+    "defaultPrompt": [
+      "Run kgx doctor on this project.",
+      "Install the KG workflow for Claude in this repo.",
+      "Analyze the impact of changing this symbol."
+    ],
+    "brandColor": "#0F766E"
+  }
+}

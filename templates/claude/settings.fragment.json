@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "PostToolUse": {
+      "file_write": {
+        "command": "bash .claude/hooks/kg-post-write.sh",
+        "description": "Refresh KG indexes after file writes"
+      }
+    },
+    "SessionStart": {
+      "command": "bash .claude/hooks/kg-session-start.sh",
+      "description": "Check KG index freshness at session start"
+    }
+  }
+}
