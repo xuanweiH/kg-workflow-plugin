@@ -1,0 +1,42 @@
+{
+  "name": "kg-workflow-plugin",
+  "version": "0.1.0",
+  "description": "Graphify + GitNexus workflow CLI for local AI coding projects.",
+  "license": "MIT",
+  "author": {
+    "name": "Evan"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xuanweiH/kg-workflow-plugin.git"
+  },
+  "homepage": "https://github.com/xuanweiH/kg-workflow-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/xuanweiH/kg-workflow-plugin/issues"
+  },
+  "keywords": [
+    "knowledge-graph",
+    "graphify",
+    "gitnexus",
+    "codex",
+    "claude-code",
+    "code-intelligence"
+  ],
+  "bin": {
+    "kgx": "scripts/kgx"
+  },
+  "files": [
+    ".codex-plugin/",
+    "hooks/",
+    "scripts/",
+    "skills/",
+    "templates/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

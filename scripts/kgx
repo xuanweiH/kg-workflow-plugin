@@ -22,6 +22,7 @@ Usage: kgx <command> [args]
 
 Commands:
   install-bin [dir]       Symlink kgx into a bin directory (default: ~/.local/bin)
+  install-deps [options]  Install Graphify and GitNexus prerequisites
   doctor                 Check graphify, gitnexus, node, and repo state
   install claude         Install Claude commands, hooks, and kg-workflow skill
   install codex          Append Codex AGENTS.md workflow instructions
@@ -80,6 +81,132 @@ gitnexus_cmd() {
 graphify_cmd() {
   command -v graphify >/dev/null 2>&1 || die "graphify not found. Install with: pip install graphifyy"
   graphify "$@"
+}
+
+install_deps_usage() {
+  cat <<'EOF'
+Usage: kgx install-deps [options]
+
+Options:
+  --python-cmd <cmd>          Python executable for installing graphifyy (default: python3)
+  --npm-cmd <cmd>             npm executable for installing gitnexus (default: npm)
+  --skip-graphify             Do not install graphifyy
+  --skip-gitnexus             Do not install gitnexus
+  --break-system-packages     Pass --break-system-packages to pip when needed
+  -h, --help                  Show this help
+
+Examples:
+  kgx install-deps
+  kgx install-deps --python-cmd /opt/homebrew/bin/python3
+  kgx install-deps --npm-cmd /opt/homebrew/bin/npm
+  kgx install-deps --break-system-packages
+EOF
+}
+
+dep_hint_graphify() {
+  say ""
+  say "Graphify install did not complete."
+  say "Try one of these:"
+  say "  python3 -m pip install --user graphifyy"
+  say "  pipx install graphifyy"
+  say "  kgx install-deps --python-cmd /path/to/python3"
+  say "  kgx install-deps --break-system-packages"
+}
+
+dep_hint_gitnexus() {
+  say ""
+  say "GitNexus install did not complete."
+  say "Try one of these:"
+  say "  npm install -g gitnexus"
+  say "  npm config set prefix ~/.npm-global"
+  say "  export PATH=\"$HOME/.npm-global/bin:\$PATH\""
+  say "  kgx install-deps --npm-cmd /path/to/npm"
+}
+
+install_deps() {
+  local python_cmd="${KGX_PYTHON_CMD:-python3}"
+  local npm_cmd="${KGX_NPM_CMD:-npm}"
+  local skip_graphify=0
+  local skip_gitnexus=0
+  local pip_extra=()
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --python-cmd)
+        [ -n "${2:-}" ] || die "--python-cmd requires a value"
+        python_cmd="$2"
+        shift 2
+        ;;
+      --npm-cmd)
+        [ -n "${2:-}" ] || die "--npm-cmd requires a value"
+        npm_cmd="$2"
+        shift 2
+        ;;
+      --skip-graphify)
+        skip_graphify=1
+        shift
+        ;;
+      --skip-gitnexus)
+        skip_gitnexus=1
+        shift
+        ;;
+      --break-system-packages)
+        pip_extra+=(--break-system-packages)
+        shift
+        ;;
+      -h|--help)
+        install_deps_usage
+        return 0
+        ;;
+      *)
+        die "unknown install-deps option: $1"
+        ;;
+    esac
+  done
+
+  local failed=0
+
+  if [ "$skip_graphify" -eq 0 ]; then
+    if command -v graphify >/dev/null 2>&1; then
+      say "Graphify: already installed ($(command -v graphify))"
+    elif command -v "$python_cmd" >/dev/null 2>&1; then
+      say "Installing Graphify with: $python_cmd -m pip install --user graphifyy ${pip_extra[*]:-}"
+      if "$python_cmd" -m pip install --user graphifyy "${pip_extra[@]}"; then
+        say "Graphify install command completed."
+      else
+        dep_hint_graphify
+        failed=1
+      fi
+    else
+      say "Python command not found: $python_cmd"
+      dep_hint_graphify
+      failed=1
+    fi
+  fi
+
+  if [ "$skip_gitnexus" -eq 0 ]; then
+    with_node_env
+    if command -v gitnexus >/dev/null 2>&1; then
+      say "GitNexus: already installed ($(command -v gitnexus))"
+    elif command -v "$npm_cmd" >/dev/null 2>&1; then
+      say "Installing GitNexus with: $npm_cmd install -g gitnexus"
+      if "$npm_cmd" install -g gitnexus; then
+        say "GitNexus install command completed."
+      else
+        dep_hint_gitnexus
+        failed=1
+      fi
+    else
+      say "npm command not found: $npm_cmd"
+      dep_hint_gitnexus
+      failed=1
+    fi
+  fi
+
+  say ""
+  say "Post-install check:"
+  doctor || true
+  [ "$failed" -eq 0 ] || exit 1
 }
 
 path_contains_dir() {
@@ -161,14 +288,14 @@ doctor() {
   if command -v graphify >/dev/null 2>&1; then
     say "Graphify: found ($(command -v graphify))"
   else
-    say "Graphify: missing"
+    say "Graphify: missing (run: kgx install-deps)"
   fi
 
   with_node_env
   if command -v node >/dev/null 2>&1; then
     say "Node: $(node --version) ($(command -v node))"
   else
-    say "Node: missing"
+    say "Node: missing (install Node.js 18+ before installing GitNexus)"
   fi
 
   if command -v gitnexus >/dev/null 2>&1; then
@@ -180,7 +307,7 @@ doctor() {
     fi
     rm -f /tmp/kgx-gitnexus-version.$$
   else
-    say "GitNexus: missing"
+    say "GitNexus: missing (run: kgx install-deps)"
   fi
 
   [ -f "graphify-out/graph.json" ] && say "Graphify graph: present" || say "Graphify graph: missing"
@@ -379,6 +506,7 @@ main() {
   shift || true
   case "$cmd" in
     install-bin|install_bin) install_bin "${1:-}" ;;
+    install-deps|install_deps) install_deps "$@" ;;
     doctor) doctor ;;
     install)
       case "${1:-}" in
