@@ -27,19 +27,28 @@ kg-workflow-plugin/
 
 ## Quick Start
 
-From any project root:
+Install the `kgx` command once:
 
 ```bash
-KGX=/path/to/kg-workflow-plugin/scripts/kgx
-"$KGX" doctor
-"$KGX" install claude
-"$KGX" verify-hooks
-"$KGX" init
+/path/to/kg-workflow-plugin/scripts/kgx install-bin
+```
+
+If `~/.local/bin` is not on your `PATH`, add the line printed by `install-bin` to your shell profile.
+
+Then run from any project root:
+
+```bash
+kgx doctor
+kgx install claude
+kgx install codex
+kgx verify-hooks
+kgx init
 ```
 
 ## Commands
 
 ```bash
+kgx install-bin [dir]       # symlink kgx into a bin directory, default ~/.local/bin
 kgx doctor                 # check graphify, gitnexus, node, repo state
 kgx install claude          # install Claude commands, hooks, and skill
 kgx install codex           # append AGENTS.md workflow instructions
@@ -54,7 +63,8 @@ kgx verify-hooks            # smoke-test installed Claude hook wiring
 ## Notes
 
 - `kgx` prefers Node 20 through nvm when available because GitNexus may fail under old system Node versions.
-- `kgx install` renders project-local Claude/Codex files with the current plugin path, so installed projects do not depend on this repository staying in one hard-coded location.
+- `kgx install-bin` makes plain `kgx ...` work in other projects by creating a symlink to this plugin's script.
+- `kgx install claude` and `kgx install codex` render project-local files with the current plugin path, so installed projects do not depend on this repository staying in one hard-coded location.
 - `kgx update` uses `.kg-workflow/update.lock` to avoid concurrent GitNexus writes and `.kg-workflow/update.pending` to run one trailing refresh when files change during an update.
 - The installed hooks are lightweight wrappers that call this plugin's `kgx` script, so future fixes can live in one place.
 - Run `kgx verify-hooks` after `kgx install claude` to catch missing settings, stale placeholders, or broken hook wrappers.

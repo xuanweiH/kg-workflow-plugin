@@ -21,6 +21,7 @@ usage() {
 Usage: kgx <command> [args]
 
 Commands:
+  install-bin [dir]       Symlink kgx into a bin directory (default: ~/.local/bin)
   doctor                 Check graphify, gitnexus, node, and repo state
   install claude         Install Claude commands, hooks, and kg-workflow skill
   install codex          Append Codex AGENTS.md workflow instructions
@@ -81,6 +82,31 @@ graphify_cmd() {
   graphify "$@"
 }
 
+path_contains_dir() {
+  case ":$PATH:" in
+    *":$1:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+install_bin() {
+  local bin_dir="${1:-$HOME/.local/bin}"
+  local target="$bin_dir/kgx"
+
+  mkdir -p "$bin_dir"
+  ln -sfn "$PLUGIN_DIR/scripts/kgx" "$target"
+  chmod +x "$PLUGIN_DIR/scripts/kgx"
+
+  say "Installed kgx: $target -> $PLUGIN_DIR/scripts/kgx"
+  if path_contains_dir "$bin_dir"; then
+    say "ok: $bin_dir is on PATH"
+    say "Try: kgx doctor"
+  else
+    say "Add this to your shell profile, then restart the shell:"
+    say "export PATH=\"$bin_dir:\$PATH\""
+  fi
+}
+
 render_template() {
   local src="$1"
   local dst="$2"
@@ -126,6 +152,11 @@ doctor() {
   ensure_project_root
   say "KG Workflow doctor"
   say "Project: $PROJECT_ROOT"
+  if command -v kgx >/dev/null 2>&1; then
+    say "kgx command: found ($(command -v kgx))"
+  else
+    say "kgx command: not on PATH (run: $PLUGIN_DIR/scripts/kgx install-bin)"
+  fi
 
   if command -v graphify >/dev/null 2>&1; then
     say "Graphify: found ($(command -v graphify))"
@@ -347,6 +378,7 @@ main() {
   local cmd="${1:-}"
   shift || true
   case "$cmd" in
+    install-bin|install_bin) install_bin "${1:-}" ;;
     doctor) doctor ;;
     install)
       case "${1:-}" in
